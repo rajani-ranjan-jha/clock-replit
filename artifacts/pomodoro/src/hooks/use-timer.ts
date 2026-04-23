@@ -90,6 +90,10 @@ export function useTimer(activeTemplate: Template) {
 
   useEffect(() => {
     if (!isRunning) {
+      // On pause: cancel the loop AND clear the end time so resume
+      // recomputes it from the current remainingMs (instead of pretending
+      // the timer kept running during the pause).
+      endTimeRef.current = null;
       if (rafRef.current) {
         cancelAnimationFrame(rafRef.current);
         rafRef.current = null;
@@ -97,9 +101,8 @@ export function useTimer(activeTemplate: Template) {
       return;
     }
 
-    if (!endTimeRef.current) {
-      endTimeRef.current = Date.now() + remainingMs;
-    }
+    // On resume / start: anchor end time to the CURRENT remaining.
+    endTimeRef.current = Date.now() + remainingMs;
 
     const tick = () => {
       if (!endTimeRef.current) return;
