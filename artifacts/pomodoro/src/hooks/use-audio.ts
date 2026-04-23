@@ -1,136 +1,167 @@
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback } from "react";
 
-export function useAudio() {
-  const audioContextRef = useRef<AudioContext | null>(null);
-  const audioRef = useRef<HTMLAudioElement | null>(null);
-  const stopTimeoutRef = useRef<number | null>(null);
-  const playCountRef = useRef(0);
-  const onEndedRef = useRef<(() => void) | null>(null);
+interface AudioState {
+  ctx: AudioContext | null;
+  audioEl: HTMLAudioElement | null;
+  stopTimeout: number | null;
+  onEnded: (() => void) | null;
+  scheduledOscillators: { osc: OscillatorNode; stopAt: number }[];
+}
 
-  const initAudioContext = () => {
-    if (!audioContextRef.current) {
-      audioContextRef.current = new (window.AudioContext || (window as any).webkitAudioContext)();
+const state: AudioState = {
+  ctx: null,
+  audioEl: null,
+  stopTimeout: null,
+  onEnded: null,
+  scheduledOscillators: [],
+};
+
+function getCtx(): AudioContext | null {
+  if (typeof window === "undefined") return null;
+  if (!state.ctx) {
+    const Ctor =
+      (window as any).AudioContext || (window as any).webkitAudioContext;
+    if (!Ctor) return null;
+    state.ctx = new Ctor();
+  }
+  if (state.ctx && state.ctx.state === "suspended") {
+    state.ctx.resume();
+  }
+  return state.ctx;
+}
+
+function stopAlarmInternal() {
+  if (state.stopTimeout !== null) {
+    window.clearTimeout(state.stopTimeout);
+    state.stopTimeout = null;
+  }
+  if (state.audioEl) {
+    if (state.onEnded) {
+      state.audioEl.removeEventListener("ended", state.onEnded);
+      state.onEnded = null;
     }
-    if (audioContextRef.current.state === "suspended") {
-      audioContextRef.current.resume();
+    state.audioEl.pause();
+    try {
+      state.audioEl.currentTime = 0;
+    } catch {
+      // ignore
     }
+  }
+  if (state.scheduledOscillators.length && state.ctx) {
+    const now = state.ctx.currentTime;
+    for (const item of state.scheduledOscillators) {
+      try {
+        if (item.stopAt > now) {
+          item.osc.stop(now);
+        }
+      } catch {
+        // already stopped
+      }
+    }
+    state.scheduledOscillators = [];
+  }
+}
+
+function playSingleChime(volume: number) {
+  const ctx = getCtx();
+  if (!ctx) return 1.5;
+
+  const osc = ctx.createOscillator();
+  const gainNode = ctx.createGain();
+
+  osc.type = "sine";
+  osc.frequency.setValueAtTime(523.25, ctx.currentTime);
+  osc.frequency.exponentialRampToValueAtTime(1046.5, ctx.currentTime + 0.1);
+
+  gainNode.gain.setValueAtTime(0, ctx.currentTime);
+  gainNode.gain.linearRampToValueAtTime(Math.max(0, Math.min(1, volume)), ctx.currentTime + 0.05);
+  gainNode.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 1.5);
+
+  osc.connect(gainNode);
+  gainNode.connect(ctx.destination);
+
+  const startAt = ctx.currentTime;
+  const stopAt = startAt + 1.5;
+  osc.start(startAt);
+  osc.stop(stopAt);
+
+  state.scheduledOscillators.push({ osc, stopAt });
+  osc.onended = () => {
+    state.scheduledOscillators = state.scheduledOscillators.filter(
+      (item) => item.osc !== osc
+    );
   };
 
-  const stopAlarm = useCallback(() => {
-    if (stopTimeoutRef.current !== null) {
-      window.clearTimeout(stopTimeoutRef.current);
-      stopTimeoutRef.current = null;
+  return 1.5;
+}
+
+function playDefaultChimeRepeated(volume: number, repeat: number) {
+  stopAlarmInternal();
+  const times = Math.max(1, Math.min(10, Math.floor(repeat)));
+  const interval = 1700;
+  let played = 0;
+  const playNext = () => {
+    playSingleChime(volume);
+    played += 1;
+    if (played < times) {
+      state.stopTimeout = window.setTimeout(playNext, interval);
+    } else {
+      state.stopTimeout = null;
     }
-    if (audioRef.current) {
-      if (onEndedRef.current) {
-        audioRef.current.removeEventListener("ended", onEndedRef.current);
-        onEndedRef.current = null;
-      }
-      audioRef.current.pause();
+  };
+  playNext();
+}
+
+function playCustomAudioRepeated(base64Audio: string, volume: number, repeat: number) {
+  stopAlarmInternal();
+  const times = Math.max(1, Math.min(10, Math.floor(repeat)));
+  if (!state.audioEl) {
+    state.audioEl = new Audio();
+  }
+  const el = state.audioEl;
+  el.src = base64Audio;
+  el.volume = Math.max(0, Math.min(1, volume));
+  el.loop = false;
+  let count = 0;
+
+  const onEnded = () => {
+    count += 1;
+    if (count < times) {
       try {
-        audioRef.current.currentTime = 0;
+        el.currentTime = 0;
       } catch {
         // ignore
       }
+      el.play().catch(() => {});
+    } else {
+      el.removeEventListener("ended", onEnded);
+      state.onEnded = null;
     }
-    playCountRef.current = 0;
-  }, []);
+  };
+  state.onEnded = onEnded;
+  el.addEventListener("ended", onEnded);
 
-  const playSingleChime = useCallback((volume: number) => {
-    initAudioContext();
-    const ctx = audioContextRef.current;
-    if (!ctx) return 1.5;
+  el.play().catch((e) => {
+    console.error("Failed to play custom audio, falling back to default.", e);
+    playDefaultChimeRepeated(volume, times);
+  });
+}
 
-    const osc = ctx.createOscillator();
-    const gainNode = ctx.createGain();
-
-    osc.type = "sine";
-    osc.frequency.setValueAtTime(523.25, ctx.currentTime); // C5
-    osc.frequency.exponentialRampToValueAtTime(1046.5, ctx.currentTime + 0.1); // C6
-
-    gainNode.gain.setValueAtTime(0, ctx.currentTime);
-    gainNode.gain.linearRampToValueAtTime(volume, ctx.currentTime + 0.05);
-    gainNode.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 1.5);
-
-    osc.connect(gainNode);
-    gainNode.connect(ctx.destination);
-
-    osc.start(ctx.currentTime);
-    osc.stop(ctx.currentTime + 1.5);
-
-    return 1.5; // duration in seconds
-  }, []);
-
-  const playDefaultChime = useCallback(
-    (volume: number, repeat: number) => {
-      stopAlarm();
-      const times = Math.max(1, Math.min(10, Math.floor(repeat)));
-      const interval = 1700; // ms between chime starts
-      let played = 0;
-      const playNext = () => {
-        playSingleChime(volume);
-        played += 1;
-        if (played < times) {
-          stopTimeoutRef.current = window.setTimeout(playNext, interval);
-        } else {
-          stopTimeoutRef.current = null;
-        }
-      };
-      playNext();
-    },
-    [playSingleChime, stopAlarm]
-  );
-
-  const playCustomAudio = useCallback(
-    (base64Audio: string, volume: number, repeat: number) => {
-      stopAlarm();
-      const times = Math.max(1, Math.min(10, Math.floor(repeat)));
-      if (!audioRef.current) {
-        audioRef.current = new Audio();
-      }
-      const el = audioRef.current;
-      el.src = base64Audio;
-      el.volume = Math.max(0, Math.min(1, volume));
-      el.loop = false;
-      playCountRef.current = 0;
-
-      const onEnded = () => {
-        playCountRef.current += 1;
-        if (playCountRef.current < times) {
-          el.currentTime = 0;
-          el.play().catch(() => {});
-        } else {
-          el.removeEventListener("ended", onEnded);
-          onEndedRef.current = null;
-        }
-      };
-      onEndedRef.current = onEnded;
-      el.addEventListener("ended", onEnded);
-
-      el.play().catch((e) => {
-        console.error("Failed to play custom audio, falling back to default.", e);
-        playDefaultChime(volume, times);
-      });
-    },
-    [playDefaultChime, stopAlarm]
-  );
-
+export function useAudio() {
   const playAlarm = useCallback(
     (customAudio: string | null, volume: number, repeat: number) => {
       if (customAudio) {
-        playCustomAudio(customAudio, volume, repeat);
+        playCustomAudioRepeated(customAudio, volume, repeat);
       } else {
-        playDefaultChime(volume, repeat);
+        playDefaultChimeRepeated(volume, repeat);
       }
     },
-    [playCustomAudio, playDefaultChime]
+    []
   );
 
-  useEffect(() => {
-    return () => {
-      stopAlarm();
-    };
-  }, [stopAlarm]);
+  const stopAlarm = useCallback(() => {
+    stopAlarmInternal();
+  }, []);
 
   return { playAlarm, stopAlarm };
 }
