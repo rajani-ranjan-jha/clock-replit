@@ -30,7 +30,7 @@ export function TimerRing({ progress, remainingMs, isRunning, mode, onToggle, on
   return (
     <div className="flex flex-col items-center gap-8">
       <div className="relative flex items-center justify-center">
-        <svg width={size} height={size} className="transform -rotate-90">
+        <svg width={size} height={size} className="-rotate-90 -scale-x-100">
           {/* Background Ring */}
           <circle
             cx={center}
